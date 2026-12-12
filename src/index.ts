@@ -158,6 +158,53 @@ async function handleHttpProxy(
   return env.VPC_NETWORK.fetch(upstreamReq);
 }
 
+async function handleHealth(env: Env, mode: TargetMode, target: string): Promise<Response> {
+  const started = Date.now();
+  const timeoutMs = 5000;
+
+  try {
+    if (mode === "tcp") {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const socket = await Promise.race([
+        env.VPC_NETWORK.connect(target),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("TCP connect timed out")), timeoutMs);
+        }),
+      ]).finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
+      });
+      await socket.close().catch(() => {});
+    } else {
+      await env.VPC_NETWORK.fetch(`${mode}://${target}/`, {
+        method: "HEAD",
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    }
+
+    return Response.json({
+      status: "ok",
+      mode,
+      target,
+      reachable: true,
+      latencyMs: Date.now() - started,
+    });
+  } catch (err) {
+    const error = err instanceof Error ? err.message : "Upstream unreachable";
+    return Response.json(
+      {
+        status: "error",
+        mode,
+        target,
+        reachable: false,
+        latencyMs: Date.now() - started,
+        error,
+      },
+      { status: 502 },
+    );
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const target = env.TARGET ? stripScheme(env.TARGET) : "";
@@ -174,7 +221,7 @@ export default {
 
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/__cttow/health") {
-      return Response.json({ status: "ok", mode, target });
+      return handleHealth(env, mode, target);
     }
 
     if (mode === "tcp") {
