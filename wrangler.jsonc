@@ -4,12 +4,5 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-11",
   "workers_dev": true,
-  "keep_vars": true,
-  "vpc_networks": [
-    {
-      "binding": "VPC_NETWORK",
-      "tunnel_id": "REPLACE_WITH_YOUR_TUNNEL_UUID",
-      "remote": true
-    }
-  ]
+  "keep_vars": true
 }
