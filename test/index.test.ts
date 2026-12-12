@@ -88,7 +88,14 @@ test("http/https mode proxies request via VPC_NETWORK.fetch", async () => {
   };
 
   const res = await worker.fetch(
-    new Request("https://cttow.workers.dev/api/health?verbose=1", { method: "POST", body: "hi" }),
+    new Request("https://cttow.workers.dev/api/health?verbose=1", {
+      method: "POST",
+      headers: {
+        "CF-Connecting-IP": "203.0.113.10",
+        "X-Custom-Header": "abc",
+      },
+      body: "hi",
+    }),
     env,
     ctx,
   );
@@ -98,6 +105,64 @@ test("http/https mode proxies request via VPC_NETWORK.fetch", async () => {
   assert.equal(capturedUrl, "http://10.0.0.5:8080/api/health?verbose=1");
   assert.equal(capturedMethod, "POST");
   assert.equal(capturedHost, "10.0.0.5:8080");
+});
+
+test("health endpoint returns 200 JSON without hitting upstream", async () => {
+  const { ctx } = makeCtx();
+  const env: Env = {
+    TARGET: "127.0.0.1:5432",
+    TARGET_TYPE: "tcp",
+    VPC_NETWORK: {
+      async fetch() {
+        throw new Error("should not call fetch");
+      },
+      async connect() {
+        throw new Error("should not call connect");
+      },
+    },
+  };
+
+  const res = await worker.fetch(new Request("https://cttow.workers.dev/__cttow/health"), env, ctx);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { status: "ok", mode: "tcp", target: "127.0.0.1:5432" });
+});
+
+test("http/https mode forwards X-Forwarded-* and Upgrade headers for WebSocket", async () => {
+  const { ctx } = makeCtx();
+  let forwardedHeaders!: Headers;
+
+  const env: Env = {
+    TARGET: "10.0.0.5:8443",
+    TARGET_TYPE: "https",
+    VPC_NETWORK: {
+      async fetch(input) {
+        const req = input instanceof Request ? input : new Request(input);
+        forwardedHeaders = req.headers;
+        return new Response("ws-upgrade-proxied", { status: 200 });
+      },
+      async connect() {
+        throw new Error("unused");
+      },
+    },
+  };
+
+  await worker.fetch(
+    new Request("https://cttow.workers.dev/ws", {
+      headers: {
+        Upgrade: "websocket",
+        Connection: "Upgrade",
+        "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+        "CF-Connecting-IP": "198.51.100.7",
+      },
+    }),
+    env,
+    ctx,
+  );
+
+  assert.equal(forwardedHeaders.get("Upgrade"), "websocket");
+  assert.equal(forwardedHeaders.get("X-Forwarded-Host"), "cttow.workers.dev");
+  assert.equal(forwardedHeaders.get("X-Forwarded-Proto"), "https");
+  assert.equal(forwardedHeaders.get("X-Forwarded-For"), "198.51.100.7");
 });
 
 test("tcp mode rejects non-websocket requests with 426", async () => {
