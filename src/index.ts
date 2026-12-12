@@ -135,6 +135,16 @@ async function handleHttpProxy(
 
   const headers = new Headers(request.headers);
   headers.set("Host", target);
+  if (!headers.has("X-Forwarded-Host")) {
+    headers.set("X-Forwarded-Host", incoming.host);
+  }
+  if (!headers.has("X-Forwarded-Proto")) {
+    headers.set("X-Forwarded-Proto", incoming.protocol.replace(":", ""));
+  }
+  const clientIp = headers.get("CF-Connecting-IP");
+  if (clientIp && !headers.has("X-Forwarded-For")) {
+    headers.set("X-Forwarded-For", clientIp);
+  }
 
   const hasBody = request.method !== "GET" && request.method !== "HEAD";
   const upstreamReq = new Request(upstreamUrl, {
@@ -160,6 +170,11 @@ export default {
       return new Response("Invalid TARGET_TYPE env (expected tcp, http, or https)", {
         status: 500,
       });
+    }
+
+    const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/__cttow/health") {
+      return Response.json({ status: "ok", mode, target });
     }
 
     if (mode === "tcp") {
