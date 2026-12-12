@@ -4,10 +4,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-11",
   "workers_dev": true,
-  "vars": {
-    "TARGET": "127.0.0.1:8080",
-    "TARGET_TYPE": "tcp"
-  },
+  "keep_vars": true,
   "vpc_networks": [
     {
       "binding": "VPC_NETWORK",
