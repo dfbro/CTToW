@@ -8,7 +8,7 @@ Expose private TCP or HTTP/HTTPS services behind a Cloudflare Tunnel on a `*.wor
 
 - `TARGET_TYPE=tcp` (or `raw tcp`): upgrades incoming `cloudflared access tcp` WebSocket connections (`101 Switching Protocols`) and bridges binary frames bidirectionally to `env.VPC_NETWORK.connect(TARGET)`.
 - `TARGET_TYPE=http` | `https`: reverse-proxies incoming requests (including headers and WebSocket upgrades) to `${TARGET_TYPE}://${TARGET}` via `env.VPC_NETWORK.fetch(...)`.
-- `GET /__cttow/health`: returns `{ "status": "ok", "mode", "target" }`.
+- `GET /__cttow/health`: probes real upstream connectivity (`VPC_NETWORK.connect()` for `tcp`, `HEAD` `VPC_NETWORK.fetch()` for `http`/`https`, 5s timeout) and returns `200` (`reachable: true`) or `502` (`reachable: false`).
 
 ## Setup
 

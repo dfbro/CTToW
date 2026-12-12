@@ -107,14 +107,72 @@ test("http/https mode proxies request via VPC_NETWORK.fetch", async () => {
   assert.equal(capturedHost, "10.0.0.5:8080");
 });
 
-test("health endpoint returns 200 JSON without hitting upstream", async () => {
+test("health endpoint probes real TCP connection in tcp mode (200 ok / 502 unreachable)", async () => {
   const { ctx } = makeCtx();
-  const env: Env = {
+  let closed = false;
+
+  const okEnv: Env = {
     TARGET: "127.0.0.1:5432",
     TARGET_TYPE: "tcp",
     VPC_NETWORK: {
       async fetch() {
         throw new Error("should not call fetch");
+      },
+      async connect(addr) {
+        assert.equal(addr, "127.0.0.1:5432");
+        return {
+          async close() {
+            closed = true;
+          },
+        } as unknown as Socket;
+      },
+    },
+  };
+
+  const okRes = await worker.fetch(new Request("https://cttow.workers.dev/__cttow/health"), okEnv, ctx);
+  assert.equal(okRes.status, 200);
+  const okBody = (await okRes.json()) as Record<string, unknown>;
+  assert.equal(okBody.status, "ok");
+  assert.equal(okBody.mode, "tcp");
+  assert.equal(okBody.target, "127.0.0.1:5432");
+  assert.equal(okBody.reachable, true);
+  assert.equal(typeof okBody.latencyMs, "number");
+  assert.equal(closed, true);
+
+  const failEnv: Env = {
+    TARGET: "127.0.0.1:5432",
+    TARGET_TYPE: "tcp",
+    VPC_NETWORK: {
+      async fetch() {
+        throw new Error("should not call fetch");
+      },
+      async connect() {
+        throw new Error("ECONNREFUSED");
+      },
+    },
+  };
+
+  const failRes = await worker.fetch(new Request("https://cttow.workers.dev/__cttow/health"), failEnv, ctx);
+  assert.equal(failRes.status, 502);
+  const failBody = (await failRes.json()) as Record<string, unknown>;
+  assert.equal(failBody.status, "error");
+  assert.equal(failBody.reachable, false);
+  assert.equal(failBody.error, "ECONNREFUSED");
+});
+
+test("health endpoint probes upstream via HEAD fetch in http/https mode", async () => {
+  const { ctx } = makeCtx();
+  let probedUrl = "";
+  let probedMethod = "";
+
+  const env: Env = {
+    TARGET: "10.0.0.5:8443",
+    TARGET_TYPE: "https",
+    VPC_NETWORK: {
+      async fetch(input, init) {
+        probedUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        probedMethod = init?.method ?? "GET";
+        return new Response(null, { status: 405 });
       },
       async connect() {
         throw new Error("should not call connect");
@@ -124,7 +182,8 @@ test("health endpoint returns 200 JSON without hitting upstream", async () => {
 
   const res = await worker.fetch(new Request("https://cttow.workers.dev/__cttow/health"), env, ctx);
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { status: "ok", mode: "tcp", target: "127.0.0.1:5432" });
+  assert.equal(probedUrl, "https://10.0.0.5:8443/");
+  assert.equal(probedMethod, "HEAD");
 });
 
 test("http/https mode forwards X-Forwarded-* and Upgrade headers for WebSocket", async () => {
