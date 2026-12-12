@@ -14,9 +14,8 @@ Expose private TCP or HTTP/HTTPS services behind a Cloudflare Tunnel on a `*.wor
 
 1. Edit `wrangler.jsonc`:
    - Set `vpc_networks[0].tunnel_id` to your Cloudflare Tunnel UUID.
-   - Set `vars.TARGET` to `host:port` (e.g. `127.0.0.1:5432` or `127.0.0.1:8080`).
-   - Set `vars.TARGET_TYPE` to `tcp`, `http`, or `https`.
-2. Deploy via the **Deploy to Cloudflare** button above or Wrangler:
+2. Set `TARGET` (`host:port`) and `TARGET_TYPE` (`tcp`, `http`, or `https`) in Cloudflare Dashboard -> **Settings -> Variables and Secrets** (`keep_vars: true` preserves them across deploys).
+3. Deploy via the **Deploy to Cloudflare** button above or Wrangler:
    ```bash
    npm install
    npm run deploy
