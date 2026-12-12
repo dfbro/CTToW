@@ -1,0 +1,171 @@
+export interface VpcNetworkBinding {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+  connect(address: string | { hostname: string; port: number }): Promise<Socket>;
+}
+
+export interface Env {
+  VPC_NETWORK: VpcNetworkBinding;
+  TARGET: string;
+  TARGET_TYPE: string;
+}
+
+type TargetMode = "tcp" | "http" | "https";
+
+function parseTargetMode(rawType: string | undefined): TargetMode | null {
+  const normalized = rawType?.trim().toLowerCase();
+  if (normalized === "tcp" || normalized === "raw tcp" || normalized === "raw_tcp") {
+    return "tcp";
+  }
+  if (normalized === "http" || normalized === "https") {
+    return normalized;
+  }
+  return null;
+}
+
+function stripScheme(target: string): string {
+  return target.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+}
+
+async function pumpTcpToWs(readable: ReadableStream<Uint8Array>, ws: WebSocket): Promise<void> {
+  const reader = readable.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        try {
+          ws.close(1000, "TCP EOF");
+        } catch {
+          // WebSocket already closed
+        }
+        break;
+      }
+      if (value && value.byteLength > 0) {
+        ws.send(value);
+      }
+    }
+  } catch {
+    try {
+      ws.close(1011, "TCP read error");
+    } catch {
+      // WebSocket already closed
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function handleTcpTunnel(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  target: string,
+): Promise<Response> {
+  if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+    return new Response("WebSocket upgrade required (use `cloudflared access tcp`).", {
+      status: 426,
+      headers: { Upgrade: "websocket" },
+    });
+  }
+
+  let socket: Socket;
+  try {
+    socket = await env.VPC_NETWORK.connect(target);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Failed to connect to target";
+    return new Response(`Upstream TCP connect failed: ${message}`, { status: 502 });
+  }
+
+  const pair = new WebSocketPair();
+  const client = pair[0];
+  const server = pair[1];
+  server.accept();
+
+  const writer = socket.writable.getWriter();
+  const encoder = new TextEncoder();
+  let writeChain = Promise.resolve();
+
+  const closeUpstream = () => {
+    writeChain
+      .then(() => writer.close())
+      .catch(() => {})
+      .finally(() => {
+        try {
+          writer.releaseLock();
+        } catch {
+          // Ignore if already released
+        }
+        socket.close().catch(() => {});
+      });
+  };
+
+  server.addEventListener("message", (event) => {
+    const payload =
+      typeof event.data === "string"
+        ? encoder.encode(event.data)
+        : new Uint8Array(event.data);
+    if (payload.byteLength === 0) return;
+
+    writeChain = writeChain
+      .then(() => writer.write(payload))
+      .catch(() => {
+        try {
+          server.close(1011, "TCP write error");
+        } catch {
+          // WebSocket already closed
+        }
+      });
+  });
+
+  server.addEventListener("close", closeUpstream);
+  server.addEventListener("error", closeUpstream);
+
+  ctx.waitUntil(pumpTcpToWs(socket.readable, server));
+
+  return new Response(null, { status: 101, webSocket: client });
+}
+
+async function handleHttpProxy(
+  request: Request,
+  env: Env,
+  scheme: "http" | "https",
+  target: string,
+): Promise<Response> {
+  const incoming = new URL(request.url);
+  const upstreamUrl = `${scheme}://${target}${incoming.pathname}${incoming.search}`;
+
+  const headers = new Headers(request.headers);
+  headers.set("Host", target);
+
+  const hasBody = request.method !== "GET" && request.method !== "HEAD";
+  const upstreamReq = new Request(upstreamUrl, {
+    method: request.method,
+    headers,
+    body: hasBody ? request.body : undefined,
+    redirect: "manual",
+    ...(hasBody ? { duplex: "half" } : {}),
+  } as RequestInit);
+
+  return env.VPC_NETWORK.fetch(upstreamReq);
+}
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const target = env.TARGET ? stripScheme(env.TARGET) : "";
+    if (!target) {
+      return new Response("Missing TARGET env (expected host:port)", { status: 500 });
+    }
+
+    const mode = parseTargetMode(env.TARGET_TYPE);
+    if (!mode) {
+      return new Response("Invalid TARGET_TYPE env (expected tcp, http, or https)", {
+        status: 500,
+      });
+    }
+
+    if (mode === "tcp") {
+      return handleTcpTunnel(request, env, ctx, target);
+    }
+
+    return handleHttpProxy(request, env, mode, target);
+  },
+};

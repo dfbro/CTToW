@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cttow",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-11",
+  "workers_dev": true,
+  "vars": {
+    "TARGET": "127.0.0.1:8080",
+    "TARGET_TYPE": "tcp"
+  },
+  "vpc_networks": [
+    {
+      "binding": "VPC_NETWORK",
+      "tunnel_id": "REPLACE_WITH_YOUR_TUNNEL_UUID",
+      "remote": true
+    }
+  ]
+}
